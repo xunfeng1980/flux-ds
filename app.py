@@ -8,8 +8,6 @@ import json
 import os
 from openai import OpenAI
 import time
-import gradio as gr
-
 from ontology import OntologyEngine
 from mirofish import MiroFishEngine
 from temporal import TemporalEngine
@@ -999,278 +997,184 @@ class PersonalSandbox:
         return self.temporal.record_outcome(decision_id, outcome)
 
 
-def format_decision_report_for_chat(report: Dict[str, Any]) -> str:
-    """将决策报告格式化为适合聊天界面显示的文本"""
-    output = []
-    
-    output.append("# 🎯 智能决策分析报告")
-    output.append("=" * 60)
-    
+def format_report(report: Dict[str, Any]) -> str:
+    """将决策报告格式化为终端友好的文本。"""
+    SEP = "─" * 60
+    out = []
+
+    out.append(SEP)
+    out.append("  决策分析报告")
+    out.append(SEP)
+
     # 决策场景
-    output.append(f"\n## 📋 决策场景")
-    output.append(f"**描述**: {report['decision_summary']['context']}")
-    output.append(f"**优化目标**: {', '.join(report['decision_summary']['objectives'])}")
-    output.append(f"**约束条件**: {', '.join(report['decision_summary']['constraints'])}")
-    
+    summary = report["decision_summary"]
+    out.append(f"\n场景：{summary['context']}")
+    out.append(f"目标：{', '.join(summary['objectives'])}")
+    out.append(f"约束：{', '.join(summary['constraints'])}")
+
     # 问题分析
-    if report.get("problem_analysis"):
-        analysis = report["problem_analysis"]
-        output.append(f"\n## 🔍 问题分析")
-        output.append(f"- **问题类型**: {analysis.problem_type.value}")
-        output.append(f"- **复杂度**: {analysis.complexity_level.value}")
-        output.append(f"- **分析说明**: {analysis.explanation}")
-        if analysis.problem_type == ProblemType.DYNAMIC:
-            output.append(f"- **推荐迭代次数**: {analysis.recommended_iterations}")
-            output.append(f"- **早停阈值**: {analysis.early_stop_threshold}")
-    
-    # 决策信心
-    confidence_emoji = {
-        "very_high": "🟢",
-        "high": "🟡", 
-        "medium": "🟠",
-        "low": "🔴"
-    }
-    confidence = report['confidence_level']
-    output.append(f"\n## 📊 决策信心水平: {confidence_emoji.get(confidence, '⚪')} {confidence.upper()}")
-    
+    pa = report.get("problem_analysis")
+    if pa:
+        out.append(f"\n[问题分析]")
+        out.append(f"  类型：{pa.problem_type.value}  复杂度：{pa.complexity_level.value}")
+        out.append(f"  {pa.explanation}")
+
+    # 信心水平
+    conf_map = {"very_high": "极高", "high": "高", "medium": "中", "low": "低"}
+    conf = report.get("confidence_level", "medium")
+    out.append(f"\n信心水平：{conf_map.get(conf, conf)}")
+
     # 推荐方案
-    output.append(f"\n## 🏆 推荐方案排序")
-    for i, rec in enumerate(report["recommendations"], 1):
-        emoji = "🥇" if i == 1 else "🥈" if i == 2 else "🥉"
-        output.append(f"\n### {emoji} {i}. {rec['option']}")
-        output.append(f"- **综合评分**: {rec['expected_value']:.3f}")
-        output.append(f"- **推荐指数**: {rec['recommendation_score']:.3f}")
-        
-        # MCTS特有信息
+    out.append(f"\n[推荐排序]")
+    medals = ["1.", "2.", "3."]
+    for i, rec in enumerate(report.get("recommendations", [])):
+        prefix = medals[i] if i < len(medals) else f"{i+1}."
+        out.append(f"\n  {prefix} {rec['option']}")
+        out.append(f"     综合评分：{rec['expected_value']:.3f}  推荐指数：{rec['recommendation_score']:.3f}")
         if "confidence_interval" in rec:
-            output.append(f"- **置信区间**: [{rec['confidence_interval'][0]:.3f}, {rec['confidence_interval'][1]:.3f}]")
-        if "uncertainty" in rec:
-            output.append(f"- **不确定性**: {rec['uncertainty']:.4f}")
-        if "visits" in rec:
-            output.append(f"- **访问次数**: {rec['visits']}")
-        
-        # 维度得分
-        if rec["dimension_scores"]:
-            output.append("- **维度得分**:")
-            for dim, score in rec["dimension_scores"].items():
-                output.append(f"  - {dim}: {score:.3f}")
-    
-    # 各维度最佳选项
-    if report["detailed_analysis"].get("dimension_leaders"):
-        output.append(f"\n## 🎖️ 各维度最佳选项")
-        for dim, (option, score) in report["detailed_analysis"]["dimension_leaders"].items():
-            output.append(f"- **{dim}**: {option} ({score:.3f})")
-    
-    # 决策因子权重
-    decision_factors = report.get("decision_factors", {})
-    if decision_factors.get("weights"):
-        output.append(f"\n## ⚖️ 决策因子权重")
-        for factor, weight in decision_factors["weights"].items():
-            output.append(f"- {factor}: {weight:.3f}")
-    
-    # 其他信息
-    risk_profile = decision_factors.get("risk_profile", "未知")
-    output.append(f"\n## 📈 风险偏好: {risk_profile}")
-    
-    analysis_method = report["detailed_analysis"].get("method", "unknown")
-    output.append(f"\n## 🔧 决策方法: {analysis_method.upper()}")
-    
-    if analysis_method == "mcts":
-        selection_strategy = report["detailed_analysis"].get("selection_strategy", "mixed")
-        output.append(f"- **选择策略**: {selection_strategy}")
-        
-        if report["detailed_analysis"].get("exploration_statistics"):
-            exp_stats = report["detailed_analysis"]["exploration_statistics"]
-            output.append(f"- **总访问次数**: {exp_stats['total_visits']}")
-            output.append("- **访问分布**:")
-            for option, visits in exp_stats["visit_distribution"].items():
-                output.append(f"  - {option}: {visits}")
-    
-    return "\n".join(output)
+            lo, hi = rec["confidence_interval"]
+            out.append(f"     置信区间：[{lo:.3f}, {hi:.3f}]  不确定性：{rec.get('uncertainty', 0):.4f}")
+        if rec.get("dimension_scores"):
+            dims = "  ".join(f"{k}:{v:.2f}" for k, v in rec["dimension_scores"].items())
+            out.append(f"     维度：{dims}")
+
+    # 维度领先
+    leaders = report.get("detailed_analysis", {}).get("dimension_leaders", {})
+    if leaders:
+        out.append(f"\n[各维度最佳]")
+        for dim, (opt, score) in leaders.items():
+            out.append(f"  {dim}：{opt} ({score:.3f})")
+
+    # 权重
+    weights = report.get("decision_factors", {}).get("weights", {})
+    if weights:
+        out.append(f"\n[因子权重]")
+        out.append("  " + "  ".join(f"{k}:{v:.2f}" for k, v in weights.items()))
+
+    # 方法
+    method = report.get("detailed_analysis", {}).get("method", "")
+    risk = report.get("decision_factors", {}).get("risk_profile", "")
+    out.append(f"\n方法：{method.upper()}  风险偏好：{risk}")
+
+    # MiroFish
+    mf = report.get("mirofish")
+    if mf:
+        out.append(f"\n[MiroFish · 想象力分析]")
+        out.append(f"  {mf.imagination_summary}")
+        if mf.has_opponent and mf.opponent:
+            opp = mf.opponent
+            out.append(f"\n  对手：{opp.name}")
+            out.append(f"  策略：{opp.estimated_strategy}")
+            if opp.vulnerability:
+                out.append(f"  弱点：{opp.vulnerability}")
+            if opp.likely_priorities:
+                prios = "  ".join(f"{k}:{v:.2f}" for k, v in opp.likely_priorities.items())
+                out.append(f"  优先级：{prios}")
+        if mf.scenarios:
+            out.append(f"\n  替代场景：")
+            for s in mf.scenarios:
+                out.append(f"    [{s.probability:.0%}] {s.name}：{s.description}")
+
+    out.append(f"\n{SEP}")
+    return "\n".join(out)
 
 
-# Gradio界面
-def create_gradio_interface():
-    # 初始化决策系统
-    decision_system = IntelligentDecisionSystem()
-    
-    def process_decision(message, history, force_mcts=True):
-        """处理用户决策请求"""
-        if not message.strip():
-            return history + [["请输入您的决策问题", "请描述您需要帮助的决策问题，我将为您提供智能分析和建议。"]]
-        
-        # 添加用户消息到历史
-        history = history + [[message, None]]
-        
+def run_cli():
+    """CLI 入口 — 个人沙盘交互循环。"""
+    sandbox = PersonalSandbox()
+
+    print("\n" + "=" * 60)
+    print("  个人沙盘  ·  决策排练室")
+    print("  Ontology · MiroFish · MCTS · Temporal")
+    print("=" * 60)
+    print("输入决策问题开始分析。特殊命令：")
+    print("  memory            查看沙盘记忆摘要")
+    print("  history           查看历史决策时间轴")
+    print("  outcome <ID> <描述>  补记某次决策的实际结果")
+    print("  quit              退出")
+    print()
+
+    while True:
         try:
-            # 创建进度回调函数
-            progress_messages = []
-            
-            def progress_callback(progress, status):
-                progress_messages.append(f"⏳ {status}")
-                # 更新最后一条消息显示进度
-                if history and history[-1][1] is None:
-                    history[-1][1] = "\n".join(progress_messages)
-                return history
-            
-            # 执行决策分析
-            report = decision_system.make_decision(
-                message, 
-                progress_callback=progress_callback,
-                force_mcts=force_mcts
-            )
-            
-            # 格式化报告
-            formatted_report = format_decision_report_for_chat(report)
-            
-            # 更新最后一条消息
-            history[-1][1] = formatted_report
-            
+            raw = input(">>> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\n再见。")
+            break
+
+        if not raw:
+            continue
+
+        cmd = raw.lower()
+
+        if cmd in ("quit", "exit", "q"):
+            print("再见。")
+            break
+
+        if cmd == "memory":
+            print()
+            print(sandbox.get_ontology_summary())
+            print()
+            continue
+
+        if cmd == "history":
+            timeline = sandbox.get_timeline()
+            if not timeline:
+                print("暂无历史决策记录。\n")
+            else:
+                print(f"\n最近 {min(len(timeline), 10)} 条决策记录：")
+                for r in timeline[:10]:
+                    outcome = f"  实际：{r['实际结果']}" if r["实际结果"] != "—" else ""
+                    print(
+                        f"  [{r['id']}] {r['日期']}  [{r['领域']}]  "
+                        f"{r['问题摘要']}  →  {r['最佳选择']}{outcome}"
+                    )
+                print()
+            continue
+
+        if cmd.startswith("outcome "):
+            parts = raw.split(" ", 2)
+            if len(parts) == 3:
+                _, dec_id, outcome_text = parts
+                if sandbox.record_outcome(dec_id, outcome_text):
+                    print(f"已记录决策 [{dec_id}] 的结果：{outcome_text}\n")
+                else:
+                    print(f"未找到决策 ID：{dec_id}\n")
+            else:
+                print("用法：outcome <ID> <结果描述>\n")
+            continue
+
+        # ── 主流程：四柱排练 ──────────────────────────────────────────
+        def _progress(_, status):
+            print(f"  ... {status}")
+
+        try:
+            report = sandbox.rehearse(raw, progress_callback=_progress)
+            print()
+            print(format_report(report))
+            print()
+
+            rec_id = report.get("temporal_id", "")
+            if rec_id:
+                try:
+                    outcome = input(
+                        f"[决策 ID: {rec_id}]  记录实际结果？输入描述，直接回车跳过："
+                    ).strip()
+                    if outcome:
+                        sandbox.record_outcome(rec_id, outcome)
+                        print("已记录。\n")
+                    else:
+                        print()
+                except (EOFError, KeyboardInterrupt):
+                    print()
+
+        except KeyboardInterrupt:
+            print("\n已中断。\n")
         except Exception as e:
-            error_msg = f"❌ 分析过程中出现错误: {str(e)}\n\n请检查您的问题描述是否清晰，或稍后重试。"
-            history[-1][1] = error_msg
-        
-        return history
-        
-    # 创建Gradio界面
-    with gr.Blocks(
-        title="智能决策助手",
-        theme=gr.themes.Soft(),
-        css="""
-        .chat-message {
-            font-size: 14px;
-        }
-        """
-    ) as demo: 
-        # 聊天界面
-        chatbot = gr.Chatbot(
-            label="决策分析对话",
-            height=600,
-            show_label=True,
-            container=True,
-            bubble_full_width=False
-        )
-        
-        with gr.Row():
-            msg = gr.Textbox(
-                label="输入您的决策问题",
-                placeholder="请详细描述您的决策场景、可选方案和目标...",
-                lines=3,
-                max_lines=10,
-                show_label=True,
-                container=True
-            )
-        
-        with gr.Row():
-            submit_btn = gr.Button("🎯 智能分析", variant="primary", size="lg")
-            clear_btn = gr.Button("🗑️ 清空对话", variant="stop", size="lg")
-        
-        # 示例问题
-        gr.Markdown("### 📋 示例问题（点击快速填入）")
-        
-        example_1 = gr.Button("🏫 学校选择问题", size="sm")
-        example_2 = gr.Button("🎮 游戏策略问题", size="sm") 
-        example_3 = gr.Button("💼 供应商选择问题", size="sm")
-        
-        # 事件绑定
-        def submit_message(message, history):
-            return process_decision(message, history), ""
-        
-        def submit_with_mcts(message, history):
-            return process_with_mcts(message, history), ""
-        
-        def clear_chat():
-            return []
-        
-        # 绑定提交事件
-        submit_btn.click(
-            submit_message,
-            inputs=[msg, chatbot],
-            outputs=[chatbot, msg]
-        )
-    
-        
-        msg.submit(
-            submit_message,
-            inputs=[msg, chatbot],
-            outputs=[chatbot, msg]
-        )
-        
-        clear_btn.click(
-            clear_chat,
-            outputs=[chatbot]
-        )
-        
-        # 示例问题填入
-        def fill_example_1():
-            return """我需要为孩子选择一所小学学校。我们的积分大约是103.75分，如果是报B学校还可以再加 3.5 积分。
-可选学校：
-1. A学校：教学质量很好（9分），要求105分，有直升机会，无额外加积分，离家比较近
-2. B学校：教学质量中等（6分），要求103分，没有直升，可以额外加3.5积分，离家比较近  
-3. C学校：教学质量一般（2分），要求90分，没有直升，无额外加积分，离家很远
-
-我们比较看重教学质量，但也要把握录取概率，另外所有学校的积分有小概率在去年基础上加减 1 积分左右。"""
-        
-        def fill_example_2():
-            return """我在玩一个策略游戏，需要选择下一步行动。当前情况：
-1. 我有10金币，对手有80金币
-2. 我可以选择：攻击（消耗30金币，可能获得50金币），防守（消耗10金币，减少损失），发展经济（消耗40金币，下回合+60金币），投降，平局
-3. 对手可能会根据我的选择调整策略
-4. 游戏还有3回合结束
-
-我的目标是最终金币数量最多，需要考虑对手的反应。"""
-        
-        def fill_example_3():
-            return """公司需要选择新的原材料供应商，有以下几个选项：
-
-1. 供应商A：价格较高（单价120元），质量优秀（质量分9.2），交货及时率95%，距离较近
-2. 供应商B：价格中等（单价100元），质量良好（质量分7.8），交货及时率88%，距离中等
-3. 供应商C：价格便宜（单价80元），质量一般（质量分6.5），交货及时率75%，距离较远
-
-我们的预算有限，但对质量和交货时间都有要求。年采购量预计10万件。"""
-        
-        example_1.click(fill_example_1, outputs=[msg])
-        example_2.click(fill_example_2, outputs=[msg])
-        example_3.click(fill_example_3, outputs=[msg])
-        
-        # 使用说明
-        with gr.Accordion("📖 详细使用说明", open=False):
-            gr.Markdown("""
-            ## 🔧 功能说明            
-            - **强制使用MCTS**: 无论问题类型，都使用MCTS方法进行深度分析
-              - 适合需要考虑更多不确定性的复杂决策
-              - 分析时间较长，但结果更全面
-            
-            ### 📊 报告内容说明
-            - **综合评分**: 基于所有因素的加权综合得分
-            - **推荐指数**: 考虑不确定性后的最终推荐分数
-            - **置信区间**: MCTS方法提供的结果可信度范围
-            - **不确定性**: 决策结果的不确定程度
-            - **维度得分**: 各个评估维度的详细得分
-            
-            ### 💡 最佳实践
-            1. **详细描述**: 提供尽可能详细的背景信息
-            2. **量化信息**: 尽量提供具体的数值和指标
-            3. **明确目标**: 清楚说明您的优化目标和约束条件
-            4. **多轮对话**: 可以基于分析结果进一步提问和讨论
-            """)
-    
-    return demo
+            print(f"\n错误：{e}\n")
 
 
 def main():
-    """启动Gradio应用"""
-    demo = create_gradio_interface()
-    
-    # 启动应用
-    demo.launch(
-        server_name="0.0.0.0",  # 允许外部访问
-        server_port=7860,       # 端口号
-        share=False,            # 是否创建公共链接
-        debug=True,             # 调试模式
-        show_error=True,        # 显示错误信息
-        quiet=False             # 是否静默启动
-    )
+    run_cli()
 
 
 if __name__ == "__main__":
