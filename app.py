@@ -10,6 +10,10 @@ from openai import OpenAI
 import time
 import gradio as gr
 
+from ontology import OntologyEngine
+from mirofish import MiroFishEngine
+from temporal import TemporalEngine
+
 warnings.filterwarnings("ignore")
 
 
@@ -887,6 +891,112 @@ class IntelligentDecisionSystem:
                 return "medium"
             else:
                 return "low"
+
+
+class PersonalSandbox:
+    """
+    个人沙盘 — 给个人用的、会记住你的、能仿真对手的决策排练室。
+
+    四个支柱：
+      Ontology  → 记忆：知道你是谁、你重视什么
+      MiroFish  → 想象力：建模对手、生成替代场景
+      MCTS      → 战略眼光：向前搜索最优路径
+      Temporal  → 连续性：连接过去与现在的决策线索
+    """
+
+    def __init__(self, data_dir: str = "./data"):
+        self.decision_system = IntelligentDecisionSystem()
+
+        llm_client = self.decision_system.llm_extractor.client
+        model_name = os.getenv("OPENAI_API_MODEL", "")
+
+        self.ontology = OntologyEngine(f"{data_dir}/ontology.json")
+        self.mirofish = MiroFishEngine(llm_client, model_name)
+        self.temporal = TemporalEngine(f"{data_dir}/temporal.json")
+
+    # ------------------------------------------------------------------ #
+    #  Main entry: rehearse a decision                                     #
+    # ------------------------------------------------------------------ #
+
+    def rehearse(self, question: str, progress_callback=None) -> Dict[str, Any]:
+        """
+        Full four-pillar rehearsal flow:
+          1. Temporal  — inject echoes from past relevant decisions
+          2. Ontology  — enrich with accumulated self-knowledge
+          3. MCTS      — extract context, evaluate, search strategically
+          4. MiroFish  — imagine opponents and alternative futures
+          5. Record    — update temporal timeline and ontology memory
+        """
+        # ── 1. Temporal: find related past decisions ──────────────────────
+        temporal_ctx = self.temporal.generate_continuity_context(question)
+
+        # ── 2. Ontology: enrich the question with user self-knowledge ─────
+        enriched = self.ontology.enrich_question(question)
+        if temporal_ctx:
+            enriched = enriched + "\n\n" + temporal_ctx
+
+        n_history = self.ontology.knowledge.decision_count
+        if progress_callback:
+            label = f"沙盘已加载 · {n_history} 次历史记忆" if n_history else "沙盘初次启动 · 开始积累记忆"
+            progress_callback(0.05, label)
+
+        # ── 3. MCTS: core decision engine ─────────────────────────────────
+        report = self.decision_system.make_decision(
+            enriched,
+            progress_callback=progress_callback,
+            force_mcts=False,
+        )
+
+        # ── 4. MiroFish: imagination layer ────────────────────────────────
+        options = [r["option"] for r in report.get("recommendations", [])]
+        mf_result = self.mirofish.imagine(
+            context=report["decision_summary"]["context"],
+            options=options,
+            progress_callback=progress_callback,
+        )
+        report["mirofish"] = mf_result
+
+        # ── 5. Record & update ────────────────────────────────────────────
+        domain = TemporalEngine.infer_domain(question)
+        best = report.get("best_choice") or {}
+
+        problem_analysis = report.get("problem_analysis")
+        decision_type = (
+            problem_analysis.problem_type.value if problem_analysis else "static"
+        )
+
+        rec_id = self.temporal.record_decision(
+            question=question,
+            all_results=report.get("recommendations", []),
+            best_choice=best.get("option", "未知"),
+            confidence=report.get("confidence_level", "medium"),
+            decision_type=decision_type,
+            domain=domain,
+        )
+        report["temporal_id"] = rec_id
+
+        if self.decision_system.decision_history:
+            last_ctx = self.decision_system.decision_history[-1]["context"]
+            self.ontology.update_from_decision(
+                domain=domain,
+                user_profile=last_ctx.user_profile,
+                decision_weights=report.get("decision_factors", {}).get("weights", {}),
+            )
+
+        return report
+
+    # ------------------------------------------------------------------ #
+    #  Convenience accessors for the UI                                    #
+    # ------------------------------------------------------------------ #
+
+    def get_ontology_summary(self) -> str:
+        return self.ontology.get_summary()
+
+    def get_timeline(self) -> List[Dict]:
+        return self.temporal.get_timeline()
+
+    def record_outcome(self, decision_id: str, outcome: str) -> bool:
+        return self.temporal.record_outcome(decision_id, outcome)
 
 
 def format_decision_report_for_chat(report: Dict[str, Any]) -> str:
